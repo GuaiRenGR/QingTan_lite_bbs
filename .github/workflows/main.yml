@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['hjyz_bbs/pubspec.yaml', '.github/workflows/main.yml']
+    paths:
+      - hjyz_bbs/pubspec.yaml
+      - hjyz_bbs/linux/CMakeLists.txt
+      - .github/workflows/main.yml
+      - .github/scripts/build-flutter.sh
 
 permissions:
   contents: write
