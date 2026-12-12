@@ -2,6 +2,9 @@ name: Build Flutter
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['hjyz_bbs/pubspec.yaml']
 
 permissions:
   contents: write
@@ -12,6 +15,35 @@ env:
   JAVA_VERSION: "17"
 
 jobs:
+  server:
+    name: PHP server and migration
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check PHP and package server
+        working-directory: server
+        run: |
+          set -euo pipefail
+          files=(.htaccess index.php install.php download.php share.php backup.php onedrive_setup.php
+            app/Controllers/*.php core/*.php config/.htaccess config/onedrive.php
+            config/onedrive.local.example.php uploads/.htaccess)
+          for file in "${files[@]}" upgrade_group_chat.php upgrade_version_1_2_7.php; do
+            if [[ "$file" == *.php ]]; then php -l "$file"; fi
+          done
+          mkdir -p cache runtime/logs
+          zip -q ../QingTan-server-clean.zip "${files[@]}" cache/ runtime/ runtime/logs/
+          unzip -t ../QingTan-server-clean.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server
+          path: |
+            QingTan-server-clean.zip
+            server/upgrade_group_chat.php
+            server/upgrade_version_1_2_7.php
+          retention-days: 14
+
   android:
     name: Android APK / AAB
     runs-on: ubuntu-latest
@@ -47,6 +79,9 @@ jobs:
 
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Test file and group management
+        run: flutter test --no-pub test/management_pages_test.dart
 
       - name: Configure Android signing
         if: env.ANDROID_KEYSTORE_BASE64 != ''
