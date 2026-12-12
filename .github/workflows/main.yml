@@ -12,6 +12,7 @@ permissions:
 env:
   PROJECT_DIR: hjyz_bbs
   FLUTTER_CHANNEL: stable
+  FLUTTER_VERSION: '3.44.8'
   JAVA_VERSION: "17"
 
 jobs:
@@ -72,6 +73,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Flutter version
@@ -97,13 +99,13 @@ jobs:
           EOF
 
       - name: Build universal APK
-        run: flutter build apk --release
+        run: bash ../.github/scripts/build-flutter.sh apk --release
 
       - name: Build split ABI APKs
-        run: flutter build apk --release --split-per-abi
+        run: bash ../.github/scripts/build-flutter.sh apk --release --split-per-abi
 
       - name: Build Android App Bundle
-        run: flutter build appbundle --release
+        run: bash ../.github/scripts/build-flutter.sh appbundle --release
 
       - name: Collect Android artifacts
         shell: bash
@@ -204,6 +206,7 @@ jobs:
             liblzma-dev \
             libsecret-1-dev \
             libnotify-dev \
+            libmpv-dev \
             libpulse-dev \
             libgl1-mesa-dev \
             libglu1-mesa-dev \
@@ -213,6 +216,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Enable Linux desktop
@@ -225,7 +229,7 @@ jobs:
         run: flutter pub get
 
       - name: Build Linux
-        run: flutter build linux --release -v
+        run: bash ../.github/scripts/build-flutter.sh linux --release
 
       - name: Package Linux
         shell: bash
