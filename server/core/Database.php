@@ -100,8 +100,8 @@ class Database
 
     public static function rollback()
     {
-        if (self::pdo()->inTransaction()) {
-            self::pdo()->rollBack();
+        if (self::$pdo && self::$pdo->inTransaction()) {
+            self::$pdo->rollBack();
         }
     }
 }

@@ -54,6 +54,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   final Set<int> _forcedTimeMessageIds = <int>{};
   final Set<int> _selectedMessageIds = <int>{};
   bool _selectionMode = false;
+  String? _groupName;
+  bool _muteAll = false;
 
   @override
   void initState() {
@@ -117,6 +119,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
 
       setState(() {
         if (refresh) messages.clear();
+        if (widget.groupId != null) {
+          _groupName = data['group_name']?.toString();
+          _muteAll = data['mute_all'] == true;
+        }
         messages.addAll(list);
         loading = false;
         loadingMore = false;
@@ -529,6 +535,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     if (!mounted || !result.success || result.data is! Map) return;
     final items = ((result.data as Map)['list'] as List? ?? []).whereType<Map>().map((item) => {...item, 'is_group': false}).toList();
     final groupsResult = await ApiClient.instance.get('groups/list');
+    if (!mounted) return;
     if (groupsResult.success && groupsResult.data is Map) {
       items.addAll((((groupsResult.data as Map)['list'] as List? ?? []).whereType<Map>()).map((group) => {...group, 'is_group': true}));
     }
@@ -553,7 +560,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg(context),
       appBar: AppBar(
-        title: Text(_selectionMode ? '已选择 ${_selectedMessageIds.length} 条' : widget.targetNickname),
+        title: Text(_selectionMode ? '已选择 ${_selectedMessageIds.length} 条' : _groupName ?? widget.targetNickname),
         actions: widget.groupId == null
             ? (_selectionMode ? [IconButton(onPressed: _selectAllMessages, icon: const Icon(Icons.select_all), tooltip: '全选'), IconButton(onPressed: _copySelected, icon: const Icon(Icons.copy_outlined), tooltip: '复制'), IconButton(onPressed: _recallSelected, icon: const Icon(Icons.undo_outlined), tooltip: '撤回'), IconButton(onPressed: _cancelSelection, icon: const Icon(Icons.close), tooltip: '取消')] : null)
             : [
@@ -566,14 +573,24 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                   icon: const Icon(Icons.more_horiz),
                   tooltip: '更多',
                   onPressed: () async {
-                    await context.push('/group-info?group_id=${widget.groupId}&name=${Uri.encodeComponent(widget.targetNickname)}');
-                    if (mounted) _loadMessages(refresh: true);
+                    final left = await context.push<bool>('/group-info?group_id=${widget.groupId}&name=${Uri.encodeComponent(_groupName ?? widget.targetNickname)}');
+                    if (!context.mounted) return;
+                    if (left == true) {
+                      context.pop();
+                    } else {
+                      _loadMessages(refresh: true);
+                    }
                   },
                 ),
               ],
       ),
       body: Column(
         children: [
+          if (_muteAll)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text('全员禁言中，仅群主和管理员可发言'),
+            ),
           // 消息列表
           Expanded(
             child: loading && messages.isEmpty
@@ -908,7 +925,7 @@ class _MessageBubble extends StatelessWidget {
                             width: 190,
                             height: 190,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => const SizedBox(
+                            errorBuilder: (_, _, _) => const SizedBox(
                               width: 190,
                               height: 190,
                               child: Icon(Icons.broken_image_outlined),

@@ -14,6 +14,7 @@ class GroupController
         return [
             'groups' => \Database::table('chat_groups'),
             'members' => \Database::table('chat_group_members'),
+            'requests' => \Database::table('chat_group_requests'),
             'conversations' => \Database::table('conversations'),
             'messages' => \Database::table('messages'),
             'users' => \Database::table('users'),
@@ -80,9 +81,21 @@ class GroupController
         $number = trim(\Request::str('group_no'));
         if (!preg_match('/^\d{8}$/', $number)) \Response::json(422, '群聊编号必须是 8 位数字');
         $t = self::tables();
-        $group = \Database::fetch("SELECT g.*, c.id AS conversation_id FROM {$t['groups']} g INNER JOIN {$t['conversations']} c ON c.group_id = g.id WHERE g.group_no = ? LIMIT 1", [$number]);
-        if (!$group) \Response::json(404, '群聊不存在');
-        \Database::execute("INSERT IGNORE INTO {$t['members']} (group_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)", [(int)$group['id'], (int)$user['id'], now()]);
+        \Database::begin();
+        $group = \Database::fetch("SELECT g.*, c.id AS conversation_id FROM {$t['groups']} g INNER JOIN {$t['conversations']} c ON c.group_id = g.id WHERE g.group_no = ? LIMIT 1 FOR UPDATE", [$number]);
+        if (!$group) self::reject(404, '群聊不存在');
+        $pair = [(int)$group['id'], (int)$user['id']];
+        if (!\Database::fetch("SELECT id FROM {$t['members']} WHERE group_id = ? AND user_id = ?", $pair)) {
+            if ($group['join_mode'] === 'closed') self::reject(403, '该群已暂停加入');
+            if ($group['join_mode'] === 'approval') {
+                \Database::execute("INSERT IGNORE INTO {$t['requests']} (group_id, user_id, created_at) VALUES (?, ?, ?)", array_merge($pair, [now()]));
+                \Database::commit();
+                \Response::success(['pending' => true], '已提交申请，请等待群管理员审核');
+            }
+            \Database::execute("INSERT INTO {$t['members']} (group_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)", array_merge($pair, [now()]));
+            \Database::execute("DELETE FROM {$t['requests']} WHERE group_id = ? AND user_id = ?", $pair);
+        }
+        \Database::commit();
         \Response::success(['id' => (int)$group['id'], 'group_no' => $group['group_no'], 'name' => $group['name'], 'conversation_id' => (int)$group['conversation_id']], '已加入群聊');
     }
 
@@ -100,6 +113,14 @@ class GroupController
         $group['member_count'] = (int)(\Database::fetch("SELECT COUNT(*) AS cnt FROM {$t['members']} WHERE group_id = ?", [$groupId])['cnt'] ?? 0);
         $group['role'] = $member['role'];
         $group['is_owner'] = (int)$group['owner_id'] === (int)$user['id'];
+        $group['mute_all'] = (bool)$group['mute_all'];
+        if (in_array($member['role'], ['owner', 'admin'], true)) {
+            $group['requests'] = \Database::fetchAll(
+                "SELECT r.user_id, u.nickname, u.username, r.created_at FROM {$t['requests']} r
+                 INNER JOIN {$t['users']} u ON u.id = r.user_id WHERE r.group_id = ? ORDER BY r.created_at",
+                [$groupId]
+            );
+        }
         \Response::success($group);
     }
 
@@ -116,8 +137,77 @@ class GroupController
              WHERE gm.group_id = ? ORDER BY FIELD(gm.role, 'owner', 'admin', 'member'), gm.joined_at ASC",
             [$groupId]
         );
-        foreach ($rows as &$row) $row['user_id'] = (int)$row['user_id'];
+        foreach ($rows as &$row) {
+            $row['user_id'] = (int)$row['user_id'];
+            if (empty($row['muted_until']) || strtotime($row['muted_until']) <= time()) {
+                $row['muted_until'] = null;
+            }
+        }
         \Response::success(['list' => $rows]);
+    }
+
+    private static function reject($code, $message)
+    {
+        \Database::rollback();
+        \Response::json($code, $message);
+    }
+
+    private static function lockGroup($groupId, $userId, $roles = ['owner', 'admin'])
+    {
+        $t = self::tables();
+        \Database::begin();
+        $group = \Database::fetch("SELECT * FROM {$t['groups']} WHERE id = ? FOR UPDATE", [$groupId]);
+        $operator = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? FOR UPDATE", [$groupId, $userId]);
+        if (!$group || !$operator || !in_array($operator['role'], $roles, true)) {
+            self::reject(403, '没有操作权限');
+        }
+        $group['role'] = $operator['role'];
+        return $group;
+    }
+
+    public static function review()
+    {
+        $user = self::user();
+        $groupId = \Request::int('group_id');
+        $targetId = \Request::int('user_id');
+        $decision = \Request::str('decision');
+        if (!in_array($decision, ['approve', 'reject'], true)) \Response::json(422, '请选择同意或拒绝');
+        $t = self::tables();
+        $group = self::lockGroup($groupId, $user['id']);
+        $pair = [$groupId, $targetId];
+        if (!\Database::fetch("SELECT user_id FROM {$t['requests']} WHERE group_id = ? AND user_id = ? FOR UPDATE", $pair)) {
+            self::reject(409, '申请已处理，请刷新');
+        }
+        if ($decision === 'approve') {
+            if ($group['join_mode'] === 'closed') self::reject(403, '请先恢复入群');
+            if (!\Database::fetch("SELECT id FROM {$t['users']} WHERE id = ? AND status = 1", [$targetId])) {
+                self::reject(422, '用户已不可用');
+            }
+            \Database::execute("INSERT INTO {$t['members']} (group_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)", [$groupId, $targetId, now()]);
+        }
+        \Database::execute("DELETE FROM {$t['requests']} WHERE group_id = ? AND user_id = ?", $pair);
+        \Database::commit();
+        \Response::success(null, $decision === 'approve' ? '已同意入群' : '已拒绝申请');
+    }
+
+    public static function transfer()
+    {
+        $user = self::user();
+        $groupId = \Request::int('group_id');
+        $targetId = \Request::int('user_id');
+        $t = self::tables();
+        $group = self::lockGroup($groupId, $user['id'], ['owner']);
+        if ((int)$group['owner_id'] !== (int)$user['id'] || $targetId === (int)$user['id']) {
+            self::reject(403, '只能由群主转让给其他成员');
+        }
+        $target = \Database::fetch("SELECT gm.role FROM {$t['members']} gm INNER JOIN {$t['users']} u ON u.id = gm.user_id
+            WHERE gm.group_id = ? AND gm.user_id = ? AND u.status = 1 FOR UPDATE", [$groupId, $targetId]);
+        if (!$target) self::reject(422, '请选择有效群成员');
+        \Database::execute("UPDATE {$t['members']} SET role = 'member' WHERE group_id = ? AND user_id = ?", [$groupId, $user['id']]);
+        \Database::execute("UPDATE {$t['members']} SET role = 'owner', muted_until = NULL WHERE group_id = ? AND user_id = ?", [$groupId, $targetId]);
+        \Database::execute("UPDATE {$t['groups']} SET owner_id = ? WHERE id = ?", [$targetId, $groupId]);
+        \Database::commit();
+        \Response::success(null, '已转让群主');
     }
 
     public static function update()
@@ -125,10 +215,20 @@ class GroupController
         $user = self::user();
         $groupId = \Request::int('group_id');
         $t = self::tables();
-        $member = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, (int)$user['id']]);
-        if (!$member || !in_array($member['role'], ['owner', 'admin'], true)) \Response::json(403, '没有群管理权限', null, 403);
         $fields = [];
         $params = [];
+        if (\Request::input('join_mode') !== null) {
+            $mode = \Request::str('join_mode');
+            if (!in_array($mode, ['open', 'approval', 'closed'], true)) \Response::json(422, '入群方式无效');
+            $fields[] = 'join_mode = ?';
+            $params[] = $mode;
+        }
+        if (\Request::input('mute_all') !== null) {
+            $mute = \Request::input('mute_all');
+            if (!in_array($mute, [0, 1, '0', '1', false, true], true)) \Response::json(422, '禁言设置无效');
+            $fields[] = 'mute_all = ?';
+            $params[] = (int)$mute;
+        }
         if (\Request::input('name') !== null) {
             $name = trim(\Request::str('name'));
             if ($name === '' || mb_strlen($name) > 80) \Response::json(422, '群名称长度无效');
@@ -140,30 +240,32 @@ class GroupController
             $fields[] = 'announcement = ?'; $params[] = $announcement;
         }
         if (!$fields) \Response::json(422, '没有需要更新的内容');
+        self::lockGroup($groupId, $user['id']);
         $params[] = $groupId;
         \Database::execute("UPDATE {$t['groups']} SET " . implode(', ', $fields) . " WHERE id = ?", $params);
+        \Database::commit();
         \Response::success(null, '群资料已更新');
     }
 
     public static function leave()
     {
         $user = self::user(); $groupId = \Request::int('group_id'); $t = self::tables();
-        $member = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, (int)$user['id']]);
-        if (!$member) \Response::json(404, '你不是群成员', null, 404);
-        if ($member['role'] === 'owner') \Response::json(422, '群主不能直接退出，请先转让群主或解散群聊');
+        $member = self::lockGroup($groupId, $user['id'], ['owner', 'admin', 'member']);
+        if ($member['role'] === 'owner') self::reject(422, '群主不能直接退出，请先转让群主或解散群聊');
         \Database::execute("DELETE FROM {$t['members']} WHERE group_id = ? AND user_id = ?", [$groupId, (int)$user['id']]);
+        \Database::commit();
         \Response::success(null, '已退出群聊');
     }
 
     public static function dismiss()
     {
         $user = self::user(); $groupId = \Request::int('group_id'); $t = self::tables();
-        $group = \Database::fetch("SELECT owner_id FROM {$t['groups']} WHERE id = ? LIMIT 1", [$groupId]);
-        if (!$group || (int)$group['owner_id'] !== (int)$user['id']) \Response::json(403, '只有群主可以解散群聊', null, 403);
-        \Database::begin();
+        $group = self::lockGroup($groupId, $user['id'], ['owner']);
+        if ((int)$group['owner_id'] !== (int)$user['id']) self::reject(403, '只有群主可以解散群聊');
         try {
             $conversation = \Database::fetch("SELECT id FROM {$t['conversations']} WHERE group_id = ? LIMIT 1", [$groupId]);
             if ($conversation) \Database::execute("DELETE FROM {$t['messages']} WHERE conversation_id = ?", [(int)$conversation['id']]);
+            \Database::execute("DELETE FROM {$t['requests']} WHERE group_id = ?", [$groupId]);
             \Database::execute("DELETE FROM {$t['members']} WHERE group_id = ?", [$groupId]);
             \Database::execute("DELETE FROM {$t['conversations']} WHERE group_id = ?", [$groupId]);
             \Database::execute("DELETE FROM {$t['groups']} WHERE id = ?", [$groupId]);
@@ -172,26 +274,32 @@ class GroupController
         \Response::success(null, '群聊已解散');
     }
 
+    private static function lockTarget($groupId, $userId, $targetId, $ownerOnly = false)
+    {
+        $operator = self::lockGroup($groupId, $userId, $ownerOnly ? ['owner'] : ['owner', 'admin']);
+        $members = \Database::table('chat_group_members');
+        $target = \Database::fetch("SELECT role FROM {$members} WHERE group_id = ? AND user_id = ? FOR UPDATE", [$groupId, $targetId]);
+        if (!$target || $target['role'] === 'owner' || ($target['role'] === 'admin' && $operator['role'] !== 'owner')) {
+            self::reject(403, '不能操作该成员');
+        }
+    }
+
     public static function removeMember()
     {
         $user = self::user(); $groupId = \Request::int('group_id'); $targetId = \Request::int('user_id'); $t = self::tables();
-        $operator = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, (int)$user['id']]);
-        $target = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, $targetId]);
-        if (!$operator || !$target || !in_array($operator['role'], ['owner', 'admin'], true)) \Response::json(403, '没有群管理权限', null, 403);
-        if ($target['role'] === 'owner' || ($target['role'] === 'admin' && $operator['role'] !== 'owner') || $targetId === (int)$user['id']) \Response::json(403, '不能移出该成员', null, 403);
+        self::lockTarget($groupId, $user['id'], $targetId);
         \Database::execute("DELETE FROM {$t['members']} WHERE group_id = ? AND user_id = ?", [$groupId, $targetId]);
+        \Database::commit();
         \Response::success(null, '成员已移出群聊');
     }
 
     public static function muteMember()
     {
         $user = self::user(); $groupId = \Request::int('group_id'); $targetId = \Request::int('user_id'); $minutes = max(0, min(10080, \Request::int('minutes'))); $t = self::tables();
-        $operator = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, (int)$user['id']]);
-        $target = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, $targetId]);
-        if (!$operator || !$target || !in_array($operator['role'], ['owner', 'admin'], true)) \Response::json(403, '没有群管理权限', null, 403);
-        if ($target['role'] === 'owner' || ($target['role'] === 'admin' && $operator['role'] !== 'owner')) \Response::json(403, '不能禁言该成员', null, 403);
+        self::lockTarget($groupId, $user['id'], $targetId);
         $until = $minutes > 0 ? date('Y-m-d H:i:s', time() + $minutes * 60) : null;
         \Database::execute("UPDATE {$t['members']} SET muted_until = ? WHERE group_id = ? AND user_id = ?", [$until, $groupId, $targetId]);
+        \Database::commit();
         \Response::success(['muted_until' => $until], $until ? '已禁言' : '已解除禁言');
     }
 
@@ -199,10 +307,9 @@ class GroupController
     {
         $user = self::user(); $groupId = \Request::int('group_id'); $targetId = \Request::int('user_id'); $role = \Request::str('role', 'member'); $t = self::tables();
         if (!in_array($role, ['admin', 'member'], true)) \Response::json(422, '成员角色无效');
-        $operator = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, (int)$user['id']]);
-        $target = \Database::fetch("SELECT role FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [$groupId, $targetId]);
-        if (!$operator || $operator['role'] !== 'owner' || !$target || $target['role'] === 'owner') \Response::json(403, '只有群主可以设置管理员', null, 403);
+        self::lockTarget($groupId, $user['id'], $targetId, true);
         \Database::execute("UPDATE {$t['members']} SET role = ? WHERE group_id = ? AND user_id = ?", [$role, $groupId, $targetId]);
+        \Database::commit();
         \Response::success(null, $role === 'admin' ? '已设为管理员' : '已取消管理员');
     }
 
@@ -211,7 +318,7 @@ class GroupController
         $t = self::tables();
         $conversation = \Database::fetch("SELECT * FROM {$t['conversations']} WHERE id = ? AND group_id IS NOT NULL LIMIT 1", [$conversationId]);
         if (!$conversation) return [null, null];
-        $member = \Database::fetch("SELECT * FROM {$t['members']} WHERE group_id = ? AND user_id = ? LIMIT 1", [(int)$conversation['group_id'], $userId]);
+        $member = \Database::fetch("SELECT gm.*, g.mute_all, g.name AS group_name FROM {$t['members']} gm JOIN {$t['groups']} g ON g.id = gm.group_id WHERE gm.group_id = ? AND gm.user_id = ? LIMIT 1", [(int)$conversation['group_id'], $userId]);
         return [$conversation, $member];
     }
 
@@ -232,7 +339,11 @@ class GroupController
             $row['sender'] = ['id' => (int)$row['sender_id'], 'nickname' => $row['sender_nickname'] ?? '', 'avatar' => $row['sender_avatar'] ?? ''];
             $row['reply_to'] = self::reply($row, $t['messages'], $t['users']);
         }
-        \Response::success(['list' => $rows, 'page' => $page, 'page_size' => $size, 'has_more' => count($rows) >= $size]);
+        \Response::success([
+            'list' => $rows, 'page' => $page, 'page_size' => $size, 'has_more' => count($rows) >= $size,
+            'group_name' => $member['group_name'],
+            'mute_all' => (bool)$member['mute_all'],
+        ]);
     }
 
     public static function send()
@@ -241,6 +352,9 @@ class GroupController
         $conversationId = \Request::int('conversation_id');
         [$conversation, $member] = self::member((int)$user['id'], $conversationId);
         if (!$conversation || !$member) \Response::json(404, '群聊不存在或你不是群成员', null, 404);
+        if ($member['role'] === 'member' && !empty($member['mute_all'])) {
+            \Response::json(403, '全员禁言中，仅群主和管理员可以发言');
+        }
         if (!empty($member['muted_until']) && strtotime($member['muted_until']) > time()) {
             \Response::json(403, '你已被禁言至 ' . $member['muted_until'], null, 403);
         }

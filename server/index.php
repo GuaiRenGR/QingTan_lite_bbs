@@ -456,6 +456,14 @@ try {
             App\Controllers\GroupController::update();
             break;
 
+        case 'groups/review':
+            App\Controllers\GroupController::review();
+            break;
+
+        case 'groups/transfer':
+            App\Controllers\GroupController::transfer();
+            break;
+
         case 'groups/leave':
             App\Controllers\GroupController::leave();
             break;
@@ -604,6 +612,7 @@ try {
             Response::json(404, '接口不存在');
     }
 } catch (Throwable $e) {
+    Database::rollback();
     log_error($e->getMessage() . "\n" . $e->getTraceAsString());
 
     Response::json(500, '服务器异常');

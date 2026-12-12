@@ -118,6 +118,7 @@ class ApiClient {
     String route, {
     Map<String, dynamic>? query,
   }) async {
+    final allowCache = !const {'groups/info', 'groups/members', 'admin/files'}.contains(route);
     final servers = ServerManager.instance.requestServers;
     await AppLogger.log('ApiClient', 'get start: route=$route servers=${servers.length}');
     DioException? lastError;
@@ -138,7 +139,7 @@ class ApiClient {
         final result = _handleResponse(response);
         await AppLogger.log('ApiClient', 'get OK: route=$route serverId=${server.id} code=${response.statusCode}');
         if (result.success) {
-          await ApiCacheService.instance.write(route, query, result.data);
+          if (allowCache) await ApiCacheService.instance.write(route, query, result.data);
           return result;
         }
         if (result.code == 401 || result.code == 403) return result;
@@ -158,7 +159,7 @@ class ApiClient {
     if (lastError != null || lastResponse == null) {
       ConnectivityService.instance.markOffline();
     }
-    final cached = await ApiCacheService.instance.read(route, query);
+    final cached = allowCache ? await ApiCacheService.instance.read(route, query) : null;
     if (cached != null) {
       return ApiResult.ok(cached, message: '当前为离线模式，已加载本地缓存');
     }
@@ -204,9 +205,11 @@ class ApiClient {
       }
     }
 
-    await AppLogger.log('ApiClient', 'post ALL_FAILED, enqueue: route=$route');
+    await AppLogger.log('ApiClient', 'post ALL_FAILED: route=$route');
     ConnectivityService.instance.markOffline();
-    final canQueue = !route.startsWith('auth/');
+    final canQueue = !route.startsWith('auth/') &&
+        !route.startsWith('admin/files/') &&
+        (!route.startsWith('groups/') || route == 'groups/send' || route == 'groups/read');
     if (canQueue) {
       await WriteQueue.instance.enqueue(route, data: data);
     }

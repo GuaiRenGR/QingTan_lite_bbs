@@ -550,9 +550,20 @@ function createTables(PDO $pdo, string $prefix)
       `group_no` CHAR(8) NOT NULL,
       `name` VARCHAR(80) NOT NULL,
       `announcement` TEXT NULL,
+      `join_mode` VARCHAR(16) NOT NULL DEFAULT 'open',
+      `mute_all` TINYINT NOT NULL DEFAULT 0,
       `owner_id` BIGINT UNSIGNED NOT NULL,
       `created_at` DATETIME NOT NULL,
       PRIMARY KEY (`id`), UNIQUE KEY `uk_group_no` (`group_no`), KEY `idx_owner` (`owner_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ";
+
+    $sqls[] = "
+    CREATE TABLE IF NOT EXISTS `{$prefix}chat_group_requests` (
+      `group_id` BIGINT UNSIGNED NOT NULL,
+      `user_id` BIGINT UNSIGNED NOT NULL,
+      `created_at` DATETIME NOT NULL,
+      PRIMARY KEY (`group_id`, `user_id`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     ";
 
