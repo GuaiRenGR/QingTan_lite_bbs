@@ -292,9 +292,12 @@ class OneDriveService
         $endpoint = 'https://graph.microsoft.com/v1.0/me/drive/items/'
             . rawurlencode($itemId);
 
-        $this->curl($endpoint, 'DELETE', [
+        $response = $this->curl($endpoint, 'DELETE', [
             'Authorization: Bearer ' . $accessToken,
         ]);
+        if ($response['code'] !== 404 && ($response['code'] < 200 || $response['code'] >= 300)) {
+            throw new RuntimeException('OneDrive 删除失败（HTTP ' . $response['code'] . '）');
+        }
     }
 
     public function getFileUrl($itemId)

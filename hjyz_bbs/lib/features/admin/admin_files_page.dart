@@ -7,7 +7,9 @@ import '../../core/widgets/error_view.dart';
 import '../../core/widgets/loading_view.dart';
 
 class AdminFilesPage extends StatefulWidget {
-  const AdminFilesPage({super.key});
+  final ApiClient? client;
+
+  const AdminFilesPage({super.key, this.client});
 
   @override
   State<AdminFilesPage> createState() => _AdminFilesPageState();
@@ -16,6 +18,27 @@ class AdminFilesPage extends StatefulWidget {
 class _AdminFilesPageState extends State<AdminFilesPage> {
   final List<Map<String, dynamic>> _folders = [];
   final List<Map<String, dynamic>> _files = [];
+  final Set<int> _selected = {};
+  bool _selecting = false;
+  int _processed = 0;
+  int _total = 0;
+  bool _stop = false;
+
+  ApiClient get _api => widget.client ?? ApiClient.instance;
+
+  void _toggle(int id) {
+    setState(() {
+      _selecting = true;
+      if (!_selected.add(id)) _selected.remove(id);
+    });
+  }
+
+  void _cancelSelection() {
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
 
   bool _loading = true;
   bool _mutating = false;
@@ -35,7 +58,7 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
       _error = null;
     });
 
-    final result = await ApiClient.instance.get(
+    final result = await _api.get(
       'admin/files',
       query: {'folder_id': _folderId},
     );
@@ -57,6 +80,8 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
       _files
         ..clear()
         ..addAll(_mapList(data['files']));
+      _selected.retainAll(_files.map((file) => _toInt(file['id'])));
+      if (_files.isEmpty) _selecting = false;
       _loading = false;
     });
   }
@@ -89,9 +114,7 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
           controller: controller,
           autofocus: true,
           maxLength: 50,
-          decoration: const InputDecoration(
-            hintText: '文件夹名称',
-          ),
+          decoration: const InputDecoration(hintText: '文件夹名称'),
         ),
         actions: [
           TextButton(
@@ -109,15 +132,12 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
     if (name == null || name.isEmpty) return;
 
     await _runMutation(
-      () => ApiClient.instance.post(
-        'admin/files/folder/create',
-        data: {'name': name},
-      ),
+      () => _api.post('admin/files/folder/create', data: {'name': name}),
     );
   }
 
-  Future<void> _moveFile(Map<String, dynamic> file) async {
-    final currentFolderId = _toInt(file['folder_id']);
+  Future<void> _moveFiles(List<int> ids) async {
+    final currentFolderId = _folderId;
     final targetFolderId = await showModalBottomSheet<int>(
       context: context,
       useSafeArea: true,
@@ -157,23 +177,18 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
     );
     if (targetFolderId == null || targetFolderId == currentFolderId) return;
 
-    await _runMutation(
-      () => ApiClient.instance.post(
-        'admin/files/move',
-        data: {
-          'id': _toInt(file['id']),
-          'folder_id': targetFolderId,
-        },
-      ),
-    );
+    await _applyFiles(ids, folderId: targetFolderId);
   }
 
-  Future<void> _deleteFile(Map<String, dynamic> file) async {
+  Future<void> _deleteFiles(List<int> ids) async {
+    final label = ids.length == 1
+        ? '“${_files.firstWhere((file) => _toInt(file['id']) == ids.first)['name']}”'
+        : '选中的 ${ids.length} 个附件';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('删除附件'),
-        content: Text('确定永久删除“${file['name'] ?? '该附件'}”吗？'),
+        content: Text('确定永久删除$label吗？相关链接将失效，此操作无法撤销。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -189,12 +204,58 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
     );
     if (confirmed != true) return;
 
-    await _runMutation(
-      () => ApiClient.instance.post(
-        'admin/files/delete',
-        data: {'id': _toInt(file['id'])},
+    await _applyFiles(ids);
+  }
+
+  Future<void> _applyFiles(List<int> ids, {int? folderId}) async {
+    if (_mutating || !mounted || ids.isEmpty) return;
+    setState(() {
+      _mutating = true;
+      _total = ids.length;
+      _processed = 0;
+      _stop = false;
+    });
+    final completed = <int>{};
+    String? error;
+    try {
+      for (final id in ids) {
+        if (_stop || !mounted) break;
+        final result = await _api.post(
+          folderId == null ? 'admin/files/delete' : 'admin/files/move',
+          data: {'id': id, 'folder_id': ?folderId},
+        );
+        if (!mounted) return;
+        if (result.success) {
+          completed.add(id);
+        } else {
+          error ??= result.message;
+        }
+        setState(() => _processed++);
+        if (const [-1, 401, 403].contains(result.code)) break;
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _mutating = false;
+          _total = 0;
+          _selected.removeAll(completed);
+          _selecting = _selected.isNotEmpty;
+        });
+      }
+    }
+    if (!mounted) return;
+    final verb = folderId == null ? '删除' : '移动';
+    final summary = '已$verb ${completed.length}/${ids.length} 个附件';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error != null
+              ? '$summary，$error'
+              : (_stop ? '已停止，$summary' : summary),
+        ),
       ),
     );
+    if (completed.isNotEmpty) await _load();
   }
 
   Future<void> _runMutation(Future<dynamic> Function() action) async {
@@ -204,9 +265,9 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
     try {
       final result = await action();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.message)));
       if (result.success) await _load();
     } finally {
       if (mounted) setState(() => _mutating = false);
@@ -214,13 +275,14 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
   }
 
   Future<void> _openFile(Map<String, dynamic> file) async {
-    final url = ApiClient.instance.resolveUrl(file['url']?.toString() ?? '');
+    final url = _api.resolveUrl(file['url']?.toString() ?? '');
     final uri = Uri.tryParse(url);
-    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+    if (uri == null ||
+        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('无法打开附件')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法打开附件')));
     }
   }
 
@@ -251,26 +313,101 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        leading: _folderId > 0
-            ? IconButton(
-                onPressed: () => _openFolder(null),
-                icon: const Icon(Icons.arrow_back_rounded),
+    final busy = _loading || _mutating || _error != null;
+    final all = _selected.length == _files.length;
+    return PopScope(
+      canPop: !_selecting && !_mutating,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !_mutating) _cancelSelection();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: _selecting
+              ? IconButton(
+                  onPressed: busy ? null : _cancelSelection,
+                  tooltip: '取消多选',
+                  icon: const Icon(Icons.close),
+                )
+              : _folderId > 0
+              ? IconButton(
+                  onPressed: busy ? null : () => _openFolder(null),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                )
+              : null,
+          title: Text(_selecting ? '已选 ${_selected.length}' : _folderName),
+          actions: [
+            if (_selecting)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                        if (all) {
+                          _selected.clear();
+                        } else {
+                          _selected.addAll(
+                            _files.map((file) => _toInt(file['id'])),
+                          );
+                        }
+                      }),
+                child: Text(all ? '取消全选' : '全选'),
+              )
+            else ...[
+              IconButton(
+                onPressed: busy || _files.isEmpty
+                    ? null
+                    : () => setState(() => _selecting = true),
+                tooltip: '多选',
+                icon: const Icon(Icons.checklist),
+              ),
+              IconButton(
+                onPressed: busy ? null : _createFolder,
+                tooltip: '创建文件夹',
+                icon: const Icon(Icons.create_new_folder_outlined),
+              ),
+            ],
+          ],
+        ),
+        bottomNavigationBar: _total > 0 || _selecting
+            ? SafeArea(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    if (_total > 0) ...[
+                      Text('处理中 $_processed / $_total'),
+                      TextButton(
+                        onPressed: _stop
+                            ? null
+                            : () => setState(() => _stop = true),
+                        child: Text(_stop ? '停止中' : '停止'),
+                      ),
+                    ] else ...[
+                      TextButton.icon(
+                        onPressed: busy || _selected.isEmpty
+                            ? null
+                            : () => _moveFiles(_selected.toList()),
+                        icon: const Icon(Icons.drive_file_move_outline),
+                        label: const Text('批量移动'),
+                      ),
+                      TextButton.icon(
+                        onPressed: busy || _selected.isEmpty
+                            ? null
+                            : () => _deleteFiles(_selected.toList()),
+                        icon: const Icon(Icons.delete_outline),
+                        label: const Text('批量删除'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.red,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               )
             : null,
-        title: Text(_folderName),
-        actions: [
-          IconButton(
-            onPressed: _mutating ? null : _createFolder,
-            tooltip: '创建文件夹',
-            icon: const Icon(Icons.create_new_folder_outlined),
-          ),
-        ],
-      ),
-      body: _loading
-          ? const LoadingView()
-          : _error != null
+        body: AbsorbPointer(
+          absorbing: _mutating,
+          child: _loading
+              ? const LoadingView()
+              : _error != null
               ? ErrorView(message: _error!, onRetry: _load)
               : RefreshIndicator(
                   onRefresh: _load,
@@ -278,7 +415,9 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
                     children: [
-                      if (_folderId == 0 && _folders.isNotEmpty) ...[
+                      if (!_selecting &&
+                          _folderId == 0 &&
+                          _folders.isNotEmpty) ...[
                         const _SectionTitle('文件夹'),
                         for (final folder in _folders)
                           _FolderTile(
@@ -300,12 +439,18 @@ class _AdminFilesPageState extends State<AdminFilesPage> {
                             icon: _fileIcon(file['type']?.toString() ?? ''),
                             sizeText: _formatSize(file['size']),
                             onOpen: () => _openFile(file),
-                            onMove: () => _moveFile(file),
-                            onDelete: () => _deleteFile(file),
+                            selected: _selecting
+                                ? _selected.contains(_toInt(file['id']))
+                                : null,
+                            onToggle: () => _toggle(_toInt(file['id'])),
+                            onMove: () => _moveFiles([_toInt(file['id'])]),
+                            onDelete: () => _deleteFiles([_toInt(file['id'])]),
                           ),
                     ],
                   ),
                 ),
+        ),
+      ),
     );
   }
 }
@@ -354,6 +499,8 @@ class _FileTile extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback onMove;
   final VoidCallback onDelete;
+  final bool? selected;
+  final VoidCallback onToggle;
 
   const _FileTile({
     required this.file,
@@ -362,6 +509,8 @@ class _FileTile extends StatelessWidget {
     required this.onOpen,
     required this.onMove,
     required this.onDelete,
+    required this.selected,
+    required this.onToggle,
   });
 
   @override
@@ -378,32 +527,38 @@ class _FileTile extends StatelessWidget {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      subtitle: Text('$sizeText · $uploader${createdAt.isEmpty ? '' : ' · $createdAt'}'),
-      onTap: onOpen,
-      trailing: PopupMenuButton<String>(
-        onSelected: (value) {
-          if (value == 'move') onMove();
-          if (value == 'delete') onDelete();
-        },
-        itemBuilder: (context) => const [
-          PopupMenuItem(
-            value: 'move',
-            child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.drive_file_move_outline),
-              title: Text('移动'),
-            ),
-          ),
-          PopupMenuItem(
-            value: 'delete',
-            child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.delete_outline, color: Colors.red),
-              title: Text('删除', style: TextStyle(color: Colors.red)),
-            ),
-          ),
-        ],
+      subtitle: Text(
+        '$sizeText · $uploader${createdAt.isEmpty ? '' : ' · $createdAt'}',
       ),
+      selected: selected ?? false,
+      onLongPress: onToggle,
+      onTap: selected == null ? onOpen : onToggle,
+      trailing: selected != null
+          ? Checkbox(value: selected, onChanged: (_) => onToggle())
+          : PopupMenuButton<String>(
+              onSelected: (value) {
+                if (value == 'move') onMove();
+                if (value == 'delete') onDelete();
+              },
+              itemBuilder: (context) => const [
+                PopupMenuItem(
+                  value: 'move',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.drive_file_move_outline),
+                    title: Text('移动'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.delete_outline, color: Colors.red),
+                    title: Text('删除', style: TextStyle(color: Colors.red)),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
