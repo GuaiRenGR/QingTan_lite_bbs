@@ -15,7 +15,20 @@ if (is_file($localFile)) {
     }
 }
 
-$readConfig = static function ($key, $environmentKey, $default = '') use ($localConfig) {
+$connectionFile = __DIR__ . '/onedrive.connection.php';
+$connection = is_file($connectionFile) ? require $connectionFile : [];
+if (!is_array($connection) || empty($connection['client_id']) || empty($connection['refresh_token'])) {
+    $connection = [];
+}
+$connection = array_intersect_key($connection, array_flip([
+    'client_id', 'client_secret', 'refresh_token', 'tenant', 'scope',
+]));
+
+$readConfig = static function ($key, $environmentKey, $default = '') use ($connection, $localConfig) {
+    if (array_key_exists($key, $connection)) {
+        return $connection[$key];
+    }
+
     if (array_key_exists($key, $localConfig) && $localConfig[$key] !== '') {
         return $localConfig[$key];
     }
@@ -29,6 +42,8 @@ $readConfig = static function ($key, $environmentKey, $default = '') use ($local
 };
 
 return [
+    'connected_via_setup' => !empty($connection),
+    'setup_key' => (string)$readConfig('setup_key', 'ONEDRIVE_SETUP_KEY'),
     'client_id' => (string)$readConfig('client_id', 'ONEDRIVE_CLIENT_ID'),
     'client_secret' => (string)$readConfig('client_secret', 'ONEDRIVE_CLIENT_SECRET'),
     'refresh_token' => (string)$readConfig('refresh_token', 'ONEDRIVE_REFRESH_TOKEN'),

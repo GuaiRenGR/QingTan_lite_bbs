@@ -45,7 +45,7 @@ if (file_exists(FX_ROOT . '/config/servers.php')) {
     if (
         !empty($serverConfig['sync']['sample_rate']) &&
         mt_rand(1, 100) <= (int)$serverConfig['sync']['sample_rate'] &&
-        !in_array($route, ['sync/trigger', 'sync/push', 'sync/pull', 'sync/receive'], true)
+        !in_array($route, ['sync/trigger', 'sync/push', 'sync/pull', 'sync/receive', 'onedrive/setup', 'storage/connect', 'storage-connect', 'connect'], true)
     ) {
         try {
             sync_run_all();
@@ -57,6 +57,13 @@ if (file_exists(FX_ROOT . '/config/servers.php')) {
 
 try {
     switch ($route) {
+        case 'onedrive/setup':
+        case 'storage/connect':
+        case 'storage-connect':
+        case 'connect':
+            require FX_ROOT . '/onedrive_setup.php';
+            break;
+
         case 'system/ping':
             App\Controllers\SystemController::ping();
             break;

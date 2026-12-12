@@ -114,9 +114,66 @@ class OneDriveService
         return $this->createShareLink($itemId)['share_url'];
     }
 
+    public function authorizeUrl(array $settings, $redirectUri, $state, $verifier)
+    {
+        $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+        return $this->oauthEndpoint($settings['tenant'], 'authorize') . '?' . http_build_query([
+            'client_id' => $settings['client_id'],
+            'response_type' => 'code',
+            'response_mode' => 'query',
+            'redirect_uri' => $redirectUri,
+            'scope' => $settings['scope'],
+            'state' => $state,
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'prompt' => 'select_account',
+        ], '', '&', PHP_QUERY_RFC3986);
+    }
+
+    public function completeAuthorization(array $settings, $redirectUri, $code, $verifier)
+    {
+        $response = $this->curl($this->oauthEndpoint($settings['tenant'], 'token'), 'POST', [
+            'Content-Type: application/x-www-form-urlencoded',
+        ], http_build_query([
+            'client_id' => $settings['client_id'],
+            'client_secret' => $settings['client_secret'],
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => $redirectUri,
+            'scope' => $settings['scope'],
+        ], '', '&', PHP_QUERY_RFC3986));
+        $data = json_decode($response['body'], true);
+        if ($response['code'] !== 200) {
+            $error = $data['error'] ?? '';
+            $error = is_string($error) && preg_match('/^[a-z_]+$/D', $error) ? '，' . $error : '';
+            preg_match('/\bAADSTS\d+\b/', (string)($data['error_description'] ?? ''), $matches);
+            $hint = isset($matches[0]) ? '，' . $matches[0] : '';
+            throw new RuntimeException('Microsoft 授权失败（HTTP ' . $response['code'] . $error . $hint . '）。');
+        }
+        if (empty($data['access_token']) || empty($data['refresh_token'])) {
+            throw new RuntimeException('Microsoft 未返回可长期使用的授权，请检查 offline_access 权限。');
+        }
+
+        $drive = $this->curl('https://graph.microsoft.com/v1.0/me/drive/root', 'GET', [
+            'Authorization: Bearer ' . $data['access_token'],
+        ]);
+        if ($drive['code'] !== 200) {
+            throw new RuntimeException('无法访问所选账号的 OneDrive（HTTP ' . $drive['code'] . '）。请确认账号已开通 OneDrive 并授予文件权限。');
+        }
+        return $data['refresh_token'];
+    }
+
+    private function oauthEndpoint($tenant, $endpoint)
+    {
+        return 'https://login.microsoftonline.com/' . rawurlencode($tenant ?: 'common') . '/oauth2/v2.0/' . $endpoint;
+    }
+
     private function accessToken()
     {
-        $cacheFile = FX_ROOT . '/cache/onedrive_token.json';
+        $cacheFile = $this->config['connected_via_setup']
+            ? FX_ROOT . '/runtime/onedrive/' . hash('sha256', $this->config['refresh_token']) . '.json'
+            : FX_ROOT . '/cache/onedrive_token.json';
 
         if (file_exists($cacheFile)) {
             $data = json_decode(file_get_contents($cacheFile), true);
@@ -140,9 +197,7 @@ class OneDriveService
             }
         }
 
-        $tenant = $this->config['tenant'] ?: 'common';
-
-        $url = "https://login.microsoftonline.com/{$tenant}/oauth2/v2.0/token";
+        $url = $this->oauthEndpoint($this->config['tenant'], 'token');
 
         $post = [
             'client_id' => $this->config['client_id'],

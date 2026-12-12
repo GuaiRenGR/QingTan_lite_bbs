@@ -597,7 +597,10 @@ class AdminController
 
         $sourceDir = FX_ROOT;
         $copyDir = $workDir . DIRECTORY_SEPARATOR . 'server';
-        $skip = ['config/database.php', 'config/onedrive.local.php', 'uploads'];
+        $skip = [
+            'config/database.php', 'config/onedrive.local.php', 'config/onedrive.connection.php',
+            'cache/onedrive_token.json', 'runtime/onedrive', 'uploads',
+        ];
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($sourceDir, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::SELF_FIRST
@@ -605,6 +608,7 @@ class AdminController
         foreach ($iterator as $file) {
             $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($sourceDir) + 1));
             if (in_array($relative, $skip, true) || strpos($relative, 'storage/') === 0) continue;
+            if (strpos($relative, 'runtime/onedrive/') === 0 || strpos($relative, 'config/.od') === 0) continue;
             if (strpos($relative, 'server.zip') === 0) continue;
             $target = $copyDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
             if ($file->isDir()) {

@@ -4,8 +4,13 @@ setup/轻坛-cache/part1/轻坛1.cab
 setup/轻坛-cache/part1/output-info.ini
 setup/轻坛-SetupFiles/轻坛.exe
 server/server.zip
+/QingTan-server-*.zip
+/server/test_php.php
 server/config/onedrive.local.php
+onedrive.connection.php
+server/config/.od*
 server/cache/onedrive_token.json
+server/runtime/onedrive/
 server/backup_*.sql
 server/qingtan_backup_*.sql
 .opencode/plans/多服务端部署方案.md

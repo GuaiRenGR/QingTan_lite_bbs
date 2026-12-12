@@ -92,11 +92,18 @@ flutter test
 ### Deploy the backend
 
 1. Configure the database connection under `server/config/`.
-2. Copy `server/config/onedrive.local.example.php` to `server/config/onedrive.local.php` and add your OneDrive configuration, or use the documented `ONEDRIVE_*` environment variables.
+2. For OneDrive, use the local setup below, or configure `server/config/onedrive.local.php` or the `ONEDRIVE_*` environment variables manually.
 3. Run or open `server/install.php` in a trusted environment to initialize the database.
 4. Deploy `server/` to a web server with PHP 7.4+ and PDO MySQL.
 
 Before upgrading an existing deployment, read [`changes.md`](changes.md) and run the matching `server/upgrade_version_*.php` script for the target version. Remove the upgrade script from the server immediately after it succeeds.
+
+#### Generate a OneDrive connection locally
+
+1. Register your app in [Microsoft Entra](https://entra.microsoft.com/) with support for your storage account type. Enable **Allow public client flows** under Authentication and add Microsoft Graph delegated permissions `Files.ReadWrite` and `offline_access`. No redirect URI or client secret is needed.
+2. With Python 3.8+ installed, double-click `onedrive_setup.cmd` on Windows or run `python3 tools/onedrive_setup.py` (add `--tenant DIRECTORY_ID` for a single-tenant app). Enter the application ID and follow the Microsoft device login prompt. Use the original storage account for existing attachments.
+3. After drive verification, transfer `tools/onedrive.connection.php` over SFTP to `config/onedrive.connection.php` next to `onedrive.php` on each server. Use only files you generated yourself. The file contains a long-lived credential; keep backups outside the web root. It overrides manual authorization fields but preserves paths and size limits.
+4. Enable PHP cURL, allow PHP to read the file and write to `runtime/`, and block HTTP access to `config/`, `runtime/` and `cache/`. Visit `/onedrive_setup.php` to confirm the file loaded, select OneDrive storage in the admin center, and test an upload.
 
 ## 📦 Build and Release
 
@@ -115,7 +122,7 @@ On `v*` tags, GitHub Actions builds Android, Windows, Linux, macOS, and unsigned
 ## 🔐 Configuration and Security
 
 - Never commit database passwords, OneDrive credentials, signing keys, or token caches.
-- `server/config/onedrive.local.php` and `server/cache/onedrive_token.json` are ignored by Git.
+- Git ignores OneDrive local configuration, generated connections and token caches.
 - Restrict access to installer and upgrade scripts in production, then remove them after use.
 
 ## 📈 Star History

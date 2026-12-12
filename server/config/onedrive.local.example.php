@@ -12,4 +12,5 @@ return [
     'tenant' => 'common',
     'base_path' => 'QingTan',
     'scope' => 'offline_access Files.ReadWrite.All',
+    'setup_key' => '',
 ];

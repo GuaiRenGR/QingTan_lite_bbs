@@ -92,11 +92,31 @@ flutter test
 ### 部署服务端
 
 1. 配置 `server/config/` 中的数据库连接。
-2. 将 `server/config/onedrive.local.example.php` 复制为 `server/config/onedrive.local.php`，填写 OneDrive 配置；也可以使用文档中对应的 `ONEDRIVE_*` 环境变量。
+2. 将 `server/` 部署到支持 PHP 7.4+ 和 PDO MySQL 的 Web 服务器。
 3. 在受信任的环境中访问或运行 `server/install.php`，完成数据库初始化。
-4. 将 `server/` 部署到支持 PHP 7.4+ 和 PDO MySQL 的 Web 服务器。
+4. 使用 OneDrive 存储时，推荐在本地生成授权文件后导入。也可在线授权，或使用 `server/config/onedrive.local.php` 和 `ONEDRIVE_*` 环境变量手动配置。
 
 升级已有站点前，请阅读 [`changes.md`](changes.md) 并按目标版本执行对应的 `server/upgrade_version_*.php`。升级成功后应立即删除服务器上的升级脚本。
+
+#### OneDrive：本地生成，服务器导入（推荐）
+
+本地只需 Python 3.8+，不需要 PHP、第三方包、客户端密钥、回调地址或公网端口。服务端需启用 PHP cURL，允许 PHP 读取配置、写入 `runtime/`，并能访问 Microsoft 登录服务和 Graph。
+
+1. **首次注册应用**：在 [Microsoft Entra](https://entra.microsoft.com/) 打开「应用注册 → 新注册」，选择支持你的账号的类型（个人 OneDrive 要包含个人 Microsoft 账号）。在「身份验证」启用「允许公共客户端流」，在「API 权限」添加 Microsoft Graph **委托权限** `Files.ReadWrite` 和 `offline_access`，复制「概述」中的**应用程序（客户端）ID**。
+2. **在本机授权**：Windows 双击仓库根目录的 [`onedrive_setup.cmd`](onedrive_setup.cmd)，其他系统运行 `python3 tools/onedrive_setup.py`。默认租户是 `common`；单租户应用运行 `python tools/onedrive_setup.py --tenant 目录ID`。输入应用 ID，在微软页面输入窗口显示的一次性代码并登录。已有附件请使用原存储账号。
+3. **上传一个文件**：工具验证 OneDrive 根目录后生成 `tools/onedrive.connection.php`。通过 SFTP 将它放到服务器 `config/onedrive.connection.php`（与 `onedrive.php` 同级，**不要替换 `onedrive.php`**）。多节点部署时每台都要导入。文件含长期授权，只使用自己生成的文件，限制读取权限并移走本地副本，勿发给他人。
+4. **确认生效**：访问服务端 `/onedrive_setup.php` 查看是否已读取文件，不必启用网页授权。若以前选择服务器存储，在管理中心把「普通用户文件上传链路」改为「OneDrive存储」，保存后上传图片并检查 OneDrive。组织账号还需允许匿名分享链接。
+
+导入文件优先于手动配置中的授权字段，不影响 `base_path` 和上传限制。工具不会覆盖旧文件。重新授权前将旧文件安全备份到站点目录外，再导入新文件；移走服务端授权文件即可恢复手动配置。
+
+#### OneDrive：服务端网页授权（备选）
+
+1. 为 PHP 设置 `ONEDRIVE_SETUP_KEY`，也可在 `config/onedrive.local.php` 中填写 `setup_key`。可运行 `php -r "echo bin2hex(random_bytes(32));"` 生成随机密钥。启用 PHP cURL，并确保 PHP 可以写入 `config/` 和 `runtime/`。
+2. 通过 HTTPS 打开服务端的 `/onedrive_setup.php`。在 Microsoft Entra 应用注册中添加页面显示的 **Web 重定向 URI**，添加 Microsoft Graph **委托权限 `Files.ReadWrite.All`**，并生成客户端密钥。
+3. 在接入页面填入接入密钥、应用程序 ID、客户端密钥的**值**和租户，然后登录用来存储附件的 Microsoft 账号。已有云端附件时，请选择原来存储附件的账号。
+4. 验证通过后，页面将授权保存到 `config/onedrive.connection.php` 并关闭配置入口。可以移除临时接入密钥。需要重新授权时，先备份并移走该文件，再打开页面。
+
+Apache 通过 `.htaccess` 限制 `config/`、`runtime/` 和 `cache/` 的 HTTP 访问。使用 Nginx 或其他 Web 服务器时，请在站点配置中限制这些目录。反向代理需传递站点的公开主机名和 HTTPS 协议。
 
 ## 📦 构建与发布
 
@@ -115,7 +135,7 @@ flutter build web --release
 ## 🔐 配置与安全
 
 - 不要提交数据库密码、OneDrive 凭据、签名密钥或令牌缓存。
-- `server/config/onedrive.local.php` 与 `server/cache/onedrive_token.json` 已被 Git 忽略。
+- OneDrive 本地配置、在线授权文件和令牌缓存已被 Git 忽略。
 - 生产环境部署前，请限制安装与升级脚本的访问权限，并在使用后删除它们。
 
 ## 📈 Star 趋势
